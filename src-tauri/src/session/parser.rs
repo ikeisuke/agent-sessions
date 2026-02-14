@@ -9,7 +9,7 @@ use once_cell::sync::Lazy;
 
 use crate::agent::AgentProcess;
 use super::model::{AgentType, Session, SessionStatus, SessionsResponse, JsonlMessage};
-use super::status::{determine_status, has_tool_use, has_tool_result, is_local_slash_command, is_interrupted_request};
+use super::status::{determine_status, has_tool_use, has_tool_result, is_local_slash_command, is_interrupted_request, is_waiting_for_user_input};
 
 /// Track previous status for each session to detect transitions
 static PREVIOUS_STATUS: Lazy<Mutex<HashMap<String, SessionStatus>>> = Lazy::new(|| Mutex::new(HashMap::new()));
@@ -483,6 +483,7 @@ pub fn parse_session_file(
     let mut last_has_tool_result = false;
     let mut last_is_local_command = false;
     let mut last_is_interrupted = false;
+    let mut last_is_user_input_tool = false;
     let mut found_status_info = false;
     let mut is_compacting = false;
 
@@ -537,6 +538,7 @@ pub fn parse_session_file(
                             last_has_tool_result = has_tool_result(c);
                             last_is_local_command = is_local_slash_command(c);
                             last_is_interrupted = is_interrupted_request(c);
+                            last_is_user_input_tool = is_waiting_for_user_input(c);
                             found_status_info = true;
 
                             // Enhanced logging with content preview
@@ -594,6 +596,7 @@ pub fn parse_session_file(
             last_has_tool_result,
             last_is_local_command,
             last_is_interrupted,
+            last_is_user_input_tool,
             file_recently_modified,
         )
     };
