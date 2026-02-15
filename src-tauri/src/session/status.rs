@@ -111,20 +111,38 @@ pub fn is_local_slash_command(content: &serde_json::Value) -> bool {
         || trimmed.contains("<local-command-caveat>")
 }
 
-/// Check if terminal content indicates Claude Code is compacting context.
-/// Matches the Claude Code spinner format: "✢ Compacting conversation… (Xs · ↑ N tokens)"
-/// Must avoid matching conversation text that happens to mention "compacting".
-pub fn is_compacting_from_terminal_content(content: &str) -> bool {
-    content.lines().rev().take(10).any(|line| {
+/// Detect session status from Claude Code's terminal spinner line.
+/// The spinner appears near the bottom of the terminal during active operations:
+///   "✢ Compacting conversation… (8s · ↑ 0 tokens)"
+///   "✳ Levitating… (4m 3s · ↓ 10.6k tokens · thinking)"
+///   "· 設計レビュー中… (15m 39s · ↓ 27.7k tokens · thought for 13s)"
+/// Returns Some(status) if a spinner is found, None if no spinner (session is idle).
+pub fn detect_status_from_terminal_content(content: &str) -> Option<SessionStatus> {
+    for line in content.lines().rev().take(10) {
         let trimmed = line.trim();
-        // Match the specific spinner format: starts with a non-ASCII symbol,
-        // contains "Compacting conversation", and is a short status line
-        if let Some(first_char) = trimmed.chars().next() {
-            !first_char.is_ascii() && trimmed.contains("Compacting conversation")
-        } else {
-            false
+        let first_char = match trimmed.chars().next() {
+            Some(c) if !c.is_ascii() => c,
+            _ => continue,
+        };
+        // Spinner lines contain token counts inside parentheses, e.g. "(4m 3s · ↓ 10.6k tokens)"
+        // The status bar also shows "tokens" but without parentheses wrapping
+        if !(trimmed.contains("tokens)") || trimmed.contains("tokens ·")) {
+            continue;
         }
-    })
+        // Now determine which status based on spinner content
+        if trimmed.contains("Compacting conversation") {
+            return Some(SessionStatus::Compacting);
+        }
+        if trimmed.contains("thinking)") {
+            return Some(SessionStatus::Thinking);
+        }
+        if trimmed.contains("thought for") {
+            return Some(SessionStatus::Processing);
+        }
+        // Fallback: spinner with tokens but no specific marker
+        return Some(SessionStatus::Processing);
+    }
+    None
 }
 
 /// Returns sort priority for status (lower = higher priority in list)

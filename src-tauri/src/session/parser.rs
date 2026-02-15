@@ -9,7 +9,7 @@ use once_cell::sync::Lazy;
 
 use crate::agent::AgentProcess;
 use super::model::{AgentType, Session, SessionStatus, SessionsResponse, JsonlMessage};
-use super::status::{determine_status, has_tool_use, has_tool_result, is_local_slash_command, is_interrupted_request, is_waiting_for_user_input, is_compacting_from_terminal_content};
+use super::status::{determine_status, has_tool_use, has_tool_result, is_local_slash_command, is_interrupted_request, is_waiting_for_user_input, detect_status_from_terminal_content};
 
 /// Track previous status for each session to detect transitions
 static PREVIOUS_STATUS: Lazy<Mutex<HashMap<String, SessionStatus>>> = Lazy::new(|| Mutex::new(HashMap::new()));
@@ -618,17 +618,34 @@ pub fn parse_session_file(
             file_recently_modified,
         );
 
-        // When status is Waiting and the session was recently active (< 5 min),
-        // check terminal content to detect compaction.
-        // Compaction can start from various states (/compact command, auto-compaction),
-        // so we check broadly but skip long-idle sessions to avoid unnecessary AppleScript calls.
-        if s == SessionStatus::Waiting {
-            let recently_active = file_age_secs.map(|age| age < 300.0).unwrap_or(false);
-            if recently_active {
+        // Use terminal spinner to refine status when JSONL alone is ambiguous.
+        // The spinner shows real-time state (thinking, processing, compacting)
+        // that JSONL can't always capture.
+        let recently_active = file_age_secs.map(|age| age < 300.0).unwrap_or(false);
+        if recently_active {
+            if s == SessionStatus::Waiting {
+                // JSONL says Waiting, but a spinner means Claude is actually active
                 if let Some(content) = crate::terminal::read_terminal_content_for_pid(pid) {
-                    if is_compacting_from_terminal_content(&content) {
-                        debug!("Terminal content indicates compaction for pid={}", pid);
-                        s = SessionStatus::Compacting;
+                    if let Some(terminal_status) = detect_status_from_terminal_content(&content) {
+                        debug!("Terminal spinner detected {:?} for pid={} (was Waiting)", terminal_status, pid);
+                        s = terminal_status;
+                    }
+                }
+            } else if s == SessionStatus::Thinking && !file_recently_modified {
+                // JSONL says Thinking (last msg is user/tool_result) but file is stale.
+                // Claude Code doesn't write the assistant tool_use message to JSONL
+                // until AFTER a permission prompt is approved. So during a permission
+                // prompt, JSONL still shows the user's tool_result as the last message.
+                // Check terminal: if no spinner, Claude isn't actually thinking.
+                if let Some(content) = crate::terminal::read_terminal_content_for_pid(pid) {
+                    if let Some(terminal_status) = detect_status_from_terminal_content(&content) {
+                        debug!("Terminal spinner detected {:?} for pid={} (was Thinking)", terminal_status, pid);
+                        s = terminal_status;
+                    } else {
+                        // No spinner visible — Claude finished generating and is
+                        // showing a permission prompt or waiting for input.
+                        debug!("No terminal spinner for pid={}, overriding Thinking -> Waiting (likely permission prompt)", pid);
+                        s = SessionStatus::Waiting;
                     }
                 }
             }
