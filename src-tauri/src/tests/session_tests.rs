@@ -219,7 +219,7 @@ fn test_is_local_slash_command() {
 
 #[test]
 fn test_determine_status_assistant_with_tool_use() {
-    // Assistant message with tool_use -> always Processing (tool could run for minutes)
+    // Tool_use with recent file activity -> Processing (tool is actively running)
     let status = determine_status(
         Some("assistant"),
         true,  // has_tool_use
@@ -227,11 +227,11 @@ fn test_determine_status_assistant_with_tool_use() {
         false, // is_local_command
         false, // is_interrupted
         false, // is_user_input_tool
-        false, // file_recently_modified
+        true,  // file_recently_modified
     );
     assert!(matches!(status, SessionStatus::Processing));
 
-    // Same with recent file activity
+    // Tool_use with no recent file activity -> Waiting (likely permission prompt)
     let status = determine_status(
         Some("assistant"),
         true,
@@ -239,9 +239,9 @@ fn test_determine_status_assistant_with_tool_use() {
         false,
         false,
         false,
-        true,
+        false, // file NOT recently modified
     );
-    assert!(matches!(status, SessionStatus::Processing));
+    assert!(matches!(status, SessionStatus::Waiting));
 
     // AskUserQuestion tool_use -> Waiting (waiting for user input)
     let status = determine_status(

@@ -98,8 +98,32 @@ pub fn is_local_slash_command(content: &serde_json::Value) -> bool {
         "/vim",
     ];
 
-    local_commands.iter().any(|cmd| {
+    // Match the command itself or command with arguments
+    if local_commands.iter().any(|cmd| {
         trimmed == *cmd || trimmed.starts_with(&format!("{} ", cmd))
+    }) {
+        return true;
+    }
+
+    // Also match local command output/results wrapped in XML tags
+    // Claude Code writes these as user messages after executing local commands
+    trimmed.contains("<local-command-stdout>") || trimmed.contains("<local-command-stderr>")
+        || trimmed.contains("<local-command-caveat>")
+}
+
+/// Check if terminal content indicates Claude Code is compacting context.
+/// Matches the Claude Code spinner format: "✢ Compacting conversation… (Xs · ↑ N tokens)"
+/// Must avoid matching conversation text that happens to mention "compacting".
+pub fn is_compacting_from_terminal_content(content: &str) -> bool {
+    content.lines().rev().take(10).any(|line| {
+        let trimmed = line.trim();
+        // Match the specific spinner format: starts with a non-ASCII symbol,
+        // contains "Compacting conversation", and is a short status line
+        if let Some(first_char) = trimmed.chars().next() {
+            !first_char.is_ascii() && trimmed.contains("Compacting conversation")
+        } else {
+            false
+        }
     })
 }
 
@@ -117,9 +141,10 @@ pub fn status_sort_priority(status: &SessionStatus) -> u8 {
 
 /// Determine session status based on the last message in the conversation
 ///
-/// Status is determined purely from the message content — no file age or CPU heuristics.
-/// The last message reliably indicates what the session is doing:
-/// - assistant with tool_use -> Processing (tool is executing, could take minutes)
+/// Status is determined from message content and file activity:
+/// - assistant with tool_use + file active -> Processing (tool is executing)
+/// - assistant with tool_use + file quiet -> Waiting (likely permission prompt)
+/// - assistant with user-input tool -> Waiting (e.g., AskUserQuestion)
 /// - assistant text-only -> Waiting (Claude finished, waiting for user input)
 /// - user message -> Thinking (Claude is generating a response)
 /// - user with tool_result -> Thinking (Claude is processing tool output)
@@ -138,9 +163,13 @@ pub fn determine_status(
             if has_tool_use && is_user_input_tool {
                 // Tool like AskUserQuestion - waiting for user input
                 SessionStatus::Waiting
-            } else if has_tool_use {
-                // Tool is executing - could take seconds or minutes
+            } else if has_tool_use && file_recently_modified {
+                // Tool is actively executing - progress entries are being written
                 SessionStatus::Processing
+            } else if has_tool_use {
+                // Tool_use with no recent file activity - likely waiting for permission prompt
+                // Note: pre-compaction silence also lands here until compact_boundary is written
+                SessionStatus::Waiting
             } else if file_recently_modified {
                 // Text response but file is still being written to
                 // (streaming, compacting, or about to send tool_use)

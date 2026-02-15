@@ -5,6 +5,27 @@ mod tmux;
 
 use applescript::execute_applescript;
 
+/// Read terminal content for a Claude process by PID.
+/// Tries tmux, iTerm2, and Terminal.app in order.
+/// Returns None if the terminal content cannot be read.
+pub fn read_terminal_content_for_pid(pid: u32) -> Option<String> {
+    let ttys = get_tty_chain_for_pid(pid);
+
+    for tty in &ttys {
+        if let Some(content) = tmux::read_tmux_content_by_tty(tty) {
+            return Some(content);
+        }
+        if let Some(content) = iterm::read_iterm_content_by_tty(tty) {
+            return Some(content);
+        }
+        if let Some(content) = terminal_app::read_terminal_app_content_by_tty(tty) {
+            return Some(content);
+        }
+    }
+
+    None
+}
+
 /// Focus the terminal containing the Claude process with the given PID
 pub fn focus_terminal_for_pid(pid: u32) -> Result<(), String> {
     // Collect TTYs: the process's own TTY plus any ancestor TTYs that differ

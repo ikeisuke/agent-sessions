@@ -9,7 +9,7 @@ use once_cell::sync::Lazy;
 
 use crate::agent::AgentProcess;
 use super::model::{AgentType, Session, SessionStatus, SessionsResponse, JsonlMessage};
-use super::status::{determine_status, has_tool_use, has_tool_result, is_local_slash_command, is_interrupted_request, is_waiting_for_user_input};
+use super::status::{determine_status, has_tool_use, has_tool_result, is_local_slash_command, is_interrupted_request, is_waiting_for_user_input, is_compacting_from_terminal_content};
 
 /// Track previous status for each session to detect transitions
 static PREVIOUS_STATUS: Lazy<Mutex<HashMap<String, SessionStatus>>> = Lazy::new(|| Mutex::new(HashMap::new()));
@@ -296,10 +296,30 @@ pub fn get_sessions_internal(processes: &[AgentProcess], agent_type: AgentType) 
                 // Match processes to JSONL files
                 for (index, process) in matching_processes.iter().enumerate() {
                     debug!("Matching process pid={} to JSONL file index {}", process.pid, index);
-                    if let Some(session) = find_session_for_process(files_for_cwd, &path, project_path, process, index, agent_type.clone()) {
+                    if let Some(mut session) = find_session_for_process(files_for_cwd, &path, project_path, process, index, agent_type.clone()) {
                     // Track status transitions
                     let mut prev_status_map = PREVIOUS_STATUS.lock().unwrap();
                     let prev_status = prev_status_map.get(&session.id).cloned();
+
+                    // Store the actual computed status before any smoothing
+                    prev_status_map.insert(session.id.clone(), session.status.clone());
+
+                    // Smooth out brief Waiting flicker between active states.
+                    // When transitioning from Thinking/Processing to Waiting, keep the
+                    // previous active status for one poll cycle. If Waiting persists,
+                    // prev_status will be Waiting on the next cycle and the override won't apply.
+                    if session.status == SessionStatus::Waiting {
+                        match &prev_status {
+                            Some(prev @ SessionStatus::Thinking) | Some(prev @ SessionStatus::Processing) => {
+                                debug!(
+                                    "Smoothing {:?} -> Waiting transition for project={}",
+                                    prev, session.project_name
+                                );
+                                session.status = prev.clone();
+                            }
+                            _ => {}
+                        }
+                    }
 
                     // Log status transition if it changed
                     if let Some(prev) = &prev_status {
@@ -311,8 +331,6 @@ pub fn get_sessions_internal(processes: &[AgentProcess], agent_type: AgentType) 
                         }
                     }
 
-                    // Update stored status
-                    prev_status_map.insert(session.id.clone(), session.status.clone());
                     drop(prev_status_map);
 
                     info!(
@@ -590,7 +608,7 @@ pub fn parse_session_file(
     let status = if is_compacting {
         SessionStatus::Compacting
     } else {
-        determine_status(
+        let mut s = determine_status(
             last_msg_type.as_deref(),
             last_has_tool_use,
             last_has_tool_result,
@@ -598,7 +616,25 @@ pub fn parse_session_file(
             last_is_interrupted,
             last_is_user_input_tool,
             file_recently_modified,
-        )
+        );
+
+        // When status is Waiting and the session was recently active (< 5 min),
+        // check terminal content to detect compaction.
+        // Compaction can start from various states (/compact command, auto-compaction),
+        // so we check broadly but skip long-idle sessions to avoid unnecessary AppleScript calls.
+        if s == SessionStatus::Waiting {
+            let recently_active = file_age_secs.map(|age| age < 300.0).unwrap_or(false);
+            if recently_active {
+                if let Some(content) = crate::terminal::read_terminal_content_for_pid(pid) {
+                    if is_compacting_from_terminal_content(&content) {
+                        debug!("Terminal content indicates compaction for pid={}", pid);
+                        s = SessionStatus::Compacting;
+                    }
+                }
+            }
+        }
+
+        s
     };
 
     debug!(
