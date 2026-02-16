@@ -109,6 +109,8 @@ pub fn is_local_slash_command(content: &serde_json::Value) -> bool {
     // Claude Code writes these as user messages after executing local commands
     trimmed.contains("<local-command-stdout>") || trimmed.contains("<local-command-stderr>")
         || trimmed.contains("<local-command-caveat>")
+        || trimmed.contains("<bash-stdout>") || trimmed.contains("<bash-stderr>")
+        || trimmed.contains("<bash-input>")
 }
 
 /// Detect session status from Claude Code's terminal spinner line.
