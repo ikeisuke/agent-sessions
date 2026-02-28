@@ -11,10 +11,39 @@ pub struct ClaudeProcess {
     pub cwd: Option<PathBuf>,
     pub cpu_usage: f32,
     pub memory: u64,
+    pub is_stopped: bool,
 }
 
 // Reuse System instance to avoid expensive re-initialization
 static SYSTEM: Mutex<Option<System>> = Mutex::new(None);
+
+/// Query stopped/suspended state for multiple PIDs in a single `ps` call.
+/// Returns a set of PIDs that are in stopped state (e.g., via Ctrl+Z).
+/// sysinfo's process.status() is not updated on refresh, so we query `ps` directly.
+fn get_stopped_pids(pids: &[u32]) -> std::collections::HashSet<u32> {
+    use std::process::Command;
+    if pids.is_empty() {
+        return std::collections::HashSet::new();
+    }
+    let pid_args: Vec<String> = pids.iter().map(|p| p.to_string()).collect();
+    let output = match Command::new("ps")
+        .args(["-o", "pid=,stat=", "-p", &pid_args.join(",")])
+        .output()
+    {
+        Ok(o) if o.status.success() => o,
+        _ => return std::collections::HashSet::new(),
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            match parts.as_slice() {
+                [pid_str, stat] if stat.starts_with('T') => pid_str.parse().ok(),
+                _ => None,
+            }
+        })
+        .collect()
+}
 
 /// Check if a process is orphaned by examining its parent chain.
 /// A process is considered orphaned if its parent shell has been reparented
@@ -102,6 +131,10 @@ pub fn find_claude_processes() -> Vec<ClaudeProcess> {
         }
     }
 
+    // Query stopped state for all Claude PIDs in a single ps call
+    let claude_pid_list: Vec<u32> = claude_pids.iter().map(|p| p.as_u32()).collect();
+    let stopped_pids = get_stopped_pids(&claude_pid_list);
+
     let mut processes = Vec::new();
 
     // Second pass: collect Claude processes, excluding sub-agents and orphans
@@ -172,23 +205,38 @@ pub fn find_claude_processes() -> Vec<ClaudeProcess> {
                 continue;
             }
 
-            debug!(
-                "Found Claude process: pid={}, cwd={:?}, cpu={:.1}%, mem={}MB",
-                pid.as_u32(),
-                cwd,
-                process.cpu_usage(),
-                process.memory() / 1024 / 1024
-            );
+            // Check if process is stopped/suspended (e.g., via Ctrl+Z)
+            let is_stopped = stopped_pids.contains(&pid.as_u32());
+            if is_stopped {
+                debug!(
+                    "Found stopped/suspended process: pid={}, cwd={:?} (likely Ctrl+Z'd)",
+                    pid.as_u32(),
+                    cwd,
+                );
+            } else {
+                debug!(
+                    "Found Claude process: pid={}, cwd={:?}, cpu={:.1}%, mem={}MB",
+                    pid.as_u32(),
+                    cwd,
+                    process.cpu_usage(),
+                    process.memory() / 1024 / 1024
+                );
+            }
 
             processes.push(ClaudeProcess {
                 pid: pid.as_u32(),
                 cwd,
                 cpu_usage: process.cpu_usage(),
                 memory: process.memory(),
+                is_stopped,
             });
         }
     }
 
-    debug!("Process discovery complete: found {} Claude processes (excluding sub-agents and orphans)", processes.len());
+    let stopped_count = processes.iter().filter(|p| p.is_stopped).count();
+    debug!(
+        "Process discovery complete: found {} Claude processes ({} active, {} stopped, excluding sub-agents and orphans)",
+        processes.len(), processes.len() - stopped_count, stopped_count
+    );
     processes
 }

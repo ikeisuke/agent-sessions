@@ -435,6 +435,11 @@ fn find_session_for_process(
     let jsonl_path = jsonl_files.get(index)?;
     let mut session = parse_session_file(jsonl_path, project_path, process.pid, process.cpu_usage, agent_type)?;
 
+    // Override status to Stopped if the process is suspended (Ctrl+Z)
+    if process.is_stopped {
+        session.status = SessionStatus::Stopped;
+    }
+
     // Count active subagents for this session
     session.active_subagent_count = count_active_subagents(project_dir, &session.id);
 

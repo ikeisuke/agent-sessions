@@ -21,6 +21,7 @@ impl AgentDetector for ClaudeDetector {
                 pid: p.pid,
                 cpu_usage: p.cpu_usage,
                 cwd: p.cwd,
+                is_stopped: p.is_stopped,
             })
             .collect()
     }

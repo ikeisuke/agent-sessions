@@ -36,6 +36,7 @@ pub enum SessionStatus {
     Thinking,
     Compacting,
     Idle,
+    Stopped,
 }
 
 /// Response containing all sessions and counts

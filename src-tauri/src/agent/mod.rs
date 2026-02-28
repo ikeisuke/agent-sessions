@@ -9,6 +9,7 @@ pub struct AgentProcess {
     pub pid: u32,
     pub cpu_usage: f32,
     pub cwd: Option<std::path::PathBuf>,
+    pub is_stopped: bool,
 }
 
 /// Trait for detecting and parsing agent sessions
@@ -62,10 +63,12 @@ pub fn get_all_sessions() -> SessionsResponse {
         }
     });
 
+    let total_count = all_sessions.iter()
+        .filter(|s| !matches!(s.status, crate::session::SessionStatus::Stopped))
+        .count();
     let waiting_count = all_sessions.iter()
         .filter(|s| matches!(s.status, crate::session::SessionStatus::Waiting))
         .count();
-    let total_count = all_sessions.len();
 
     SessionsResponse {
         sessions: all_sessions,

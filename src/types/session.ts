@@ -1,4 +1,4 @@
-export type SessionStatus = 'waiting' | 'processing' | 'thinking' | 'compacting' | 'idle';
+export type SessionStatus = 'waiting' | 'processing' | 'thinking' | 'compacting' | 'idle' | 'stopped';
 
 export type AgentType = 'claude' | 'opencode';
 

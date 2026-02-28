@@ -30,6 +30,7 @@ impl AgentDetector for OpenCodeDetector {
 // JSON structures for OpenCode data files
 
 #[derive(Deserialize)]
+#[allow(dead_code)]
 struct OpenCodeProject {
     id: String,
     worktree: String,
@@ -48,6 +49,7 @@ struct OpenCodeTime {
 }
 
 #[derive(Deserialize)]
+#[allow(dead_code)]
 struct OpenCodeSession {
     id: String,
     #[serde(rename = "projectID")]
@@ -61,6 +63,7 @@ struct OpenCodeSession {
 }
 
 #[derive(Deserialize)]
+#[allow(dead_code)]
 struct OpenCodeMessage {
     id: String,
     #[serde(rename = "sessionID")]
@@ -125,6 +128,7 @@ fn find_opencode_processes() -> Vec<AgentProcess> {
                 pid: pid.as_u32(),
                 cpu_usage: cpu,
                 cwd,
+                is_stopped: false,
             });
         }
     }

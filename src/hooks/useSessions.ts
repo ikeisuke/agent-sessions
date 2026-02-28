@@ -11,11 +11,14 @@ function getOrderingPriority(status: string): number {
     case 'thinking':
     case 'processing':
     case 'waiting':
+    case 'compacting':
       return 0; // All active states - same ordering priority
     case 'idle':
       return 1; // Only idle causes reordering
+    case 'stopped':
+      return 2; // Stopped/suspended - show last
     default:
-      return 2;
+      return 3;
   }
 }
 
@@ -102,7 +105,7 @@ export function useSessions() {
       setWaitingCount(response.waitingCount);
       setError(null);
 
-      // Update tray icon title with counts
+      // Update tray icon title (counts already exclude stopped sessions)
       await updateTrayTitle(response.totalCount, response.waitingCount);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to fetch sessions');

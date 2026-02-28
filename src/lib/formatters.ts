@@ -59,4 +59,12 @@ export const statusConfig = {
     badgeClassName: 'border-white/20 text-white/50 bg-white/5',
     label: 'Idle',
   },
+  stopped: {
+    color: 'bg-white/20',
+    fillColor: 'fill-white/20',
+    cardBg: 'bg-white/3',
+    cardBorder: 'border-white/5',
+    badgeClassName: 'border-white/10 text-white/30 bg-white/3',
+    label: 'Stopped',
+  },
 } as const;

@@ -182,14 +182,14 @@ export function SessionCard({ session, onClick }: SessionCardProps) {
   return (
     <>
       <Card
-        className={`relative group cursor-pointer transition-all duration-200 hover:shadow-lg py-0 gap-0 h-full flex flex-col ${config.cardBg} ${config.cardBorder} hover:border-primary/30`}
-        onClick={onClick}
+        className={`relative group transition-all duration-200 py-0 gap-0 h-full flex flex-col ${config.cardBg} ${config.cardBorder} ${session.status === 'stopped' ? 'opacity-40 cursor-default' : 'cursor-pointer hover:shadow-lg hover:border-primary/30'}`}
+        onClick={session.status === 'stopped' ? undefined : onClick}
       >
         <CardContent className="p-4 flex flex-col flex-1">
           {/* Header: Project name + Menu + Status indicator */}
           <div className="flex items-start justify-between gap-2 mb-3">
             <div className="flex-1 min-w-0">
-              <h3 className="font-semibold text-base text-foreground truncate group-hover:text-primary transition-colors">
+              <h3 className={`font-semibold text-base text-foreground truncate transition-colors ${session.status !== 'stopped' ? 'group-hover:text-primary' : ''}`}>
                 {displayName}
               </h3>
               <p className="text-xs text-muted-foreground truncate mt-0.5">
