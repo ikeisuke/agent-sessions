@@ -7,21 +7,27 @@ use applescript::execute_applescript;
 
 /// Focus the terminal containing the Claude process with the given PID
 pub fn focus_terminal_for_pid(pid: u32) -> Result<(), String> {
-    // First, get the TTY for this process
-    let tty = get_tty_for_pid(pid)?;
+    // Collect TTYs: the process's own TTY plus any ancestor TTYs that differ
+    // (handles PTY wrappers like kiro-cli-term that create new PTYs)
+    let ttys = get_tty_chain_for_pid(pid);
 
-    // Try tmux first (if the process is running inside tmux)
-    if tmux::focus_tmux_pane_by_tty(&tty).is_ok() {
-        return Ok(());
+    if ttys.is_empty() {
+        return Err("Process has no TTY".to_string());
     }
 
-    // Try iTerm2 next
-    if iterm::focus_iterm_by_tty(&tty).is_ok() {
-        return Ok(());
+    for tty in &ttys {
+        if tmux::focus_tmux_pane_by_tty(tty).is_ok() {
+            return Ok(());
+        }
+        if iterm::focus_iterm_by_tty(tty).is_ok() {
+            return Ok(());
+        }
+        if terminal_app::focus_terminal_app_by_tty(tty).is_ok() {
+            return Ok(());
+        }
     }
 
-    // Fall back to Terminal.app
-    terminal_app::focus_terminal_app_by_tty(&tty)
+    Err("Could not find terminal session for any TTY in process chain".to_string())
 }
 
 /// Fallback: focus terminal by matching path in session name
@@ -53,23 +59,65 @@ pub fn focus_terminal_by_path(path: &str) -> Result<(), String> {
     execute_applescript(&script)
 }
 
-/// Get the TTY device for a given PID using ps command
-fn get_tty_for_pid(pid: u32) -> Result<String, String> {
+/// Get TTY and parent PID for a given PID in a single ps call.
+/// Returns None if the process does not exist or ps fails.
+fn get_tty_and_ppid(pid: u32) -> Option<(Option<String>, Option<u32>)> {
     use std::process::Command;
 
     let output = Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "tty="])
+        .args(["-p", &pid.to_string(), "-o", "tty=,ppid="])
         .output()
-        .map_err(|e| format!("Failed to get TTY: {}", e))?;
+        .ok()?;
 
-    if output.status.success() {
-        let tty = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if tty.is_empty() || tty == "??" {
-            Err("Process has no TTY".to_string())
-        } else {
-            Ok(tty)
-        }
-    } else {
-        Err("Failed to get TTY for process".to_string())
+    if !output.status.success() {
+        return None;
     }
+
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let parts: Vec<&str> = text.split_whitespace().collect();
+
+    let tty = parts.first()
+        .filter(|t| !t.is_empty() && **t != "??")
+        .map(|t| t.to_string());
+
+    let ppid = parts.get(1)
+        .and_then(|p| p.parse::<u32>().ok())
+        .filter(|&p| p > 1);
+
+    Some((tty, ppid))
+}
+
+/// Walk up the parent chain and collect unique TTYs.
+/// When a PTY wrapper (e.g., kiro-cli-term, figterm) creates a new PTY,
+/// the process TTY differs from the terminal emulator's TTY.
+/// By collecting ancestor TTYs we can find the real terminal session.
+fn get_tty_chain_for_pid(pid: u32) -> Vec<String> {
+    use std::collections::HashSet;
+    use log::debug;
+
+    let mut ttys = Vec::new();
+    let mut visited = HashSet::new();
+    let mut current_pid = pid;
+
+    while visited.insert(current_pid) {
+        match get_tty_and_ppid(current_pid) {
+            Some((tty, ppid)) => {
+                if let Some(t) = tty {
+                    if !ttys.contains(&t) {
+                        ttys.push(t);
+                    }
+                }
+                match ppid {
+                    Some(p) => current_pid = p,
+                    None => break,
+                }
+            }
+            None => {
+                debug!("ps lookup failed for pid={}, stopping chain walk", current_pid);
+                break;
+            }
+        }
+    }
+
+    ttys
 }
