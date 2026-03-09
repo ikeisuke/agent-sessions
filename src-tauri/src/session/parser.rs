@@ -9,10 +9,14 @@ use once_cell::sync::Lazy;
 
 use crate::agent::AgentProcess;
 use super::model::{AgentType, Session, SessionStatus, SessionsResponse, JsonlMessage};
-use super::status::{determine_status, has_tool_use, has_tool_result, is_local_slash_command, is_interrupted_request, is_waiting_for_user_input};
+use super::status::{determine_status, has_tool_use, has_tool_result, is_local_slash_command, is_interrupted_request, is_waiting_for_user_input, has_active_spinner};
 
 /// Track previous status for each session to detect transitions
 static PREVIOUS_STATUS: Lazy<Mutex<HashMap<String, SessionStatus>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+
+/// Cache terminal spinner checks keyed by (pid) -> (file_mtime, spinner_visible).
+/// Avoids redundant AppleScript calls when the JSONL file hasn't changed.
+static SPINNER_CACHE: Lazy<Mutex<HashMap<u32, (std::time::SystemTime, bool)>>> = Lazy::new(|| Mutex::new(HashMap::new()));
 
 /// Clean up PREVIOUS_STATUS entries for sessions that no longer exist.
 /// Call this after all agent detectors have run to prevent unbounded memory growth.
@@ -454,10 +458,8 @@ pub fn parse_session_file(
     debug!("Parsing JSONL file: {:?}", jsonl_path);
 
     // Check if the file was modified very recently (indicates active processing)
-    let file_age_secs = jsonl_path
-        .metadata()
-        .and_then(|m| m.modified())
-        .ok()
+    let file_metadata = jsonl_path.metadata().and_then(|m| m.modified()).ok();
+    let file_age_secs = file_metadata
         .and_then(|modified| SystemTime::now().duration_since(modified).ok())
         .map(|d| d.as_secs_f32());
 
@@ -586,11 +588,11 @@ pub fn parse_session_file(
 
     let session_id = session_id?;
 
-    // Determine status based on message content — no file age or CPU heuristics
+    // Determine status based on message content
     let status = if is_compacting {
         SessionStatus::Compacting
     } else {
-        determine_status(
+        let mut s = determine_status(
             last_msg_type.as_deref(),
             last_has_tool_use,
             last_has_tool_result,
@@ -598,7 +600,20 @@ pub fn parse_session_file(
             last_is_interrupted,
             last_is_user_input_tool,
             file_recently_modified,
-        )
+        );
+
+        // When JSONL says Processing (tool_use), check terminal for permission prompts.
+        // If no spinner is visible, Claude is waiting for user approval, not processing.
+        // Results are cached by file mtime to avoid redundant AppleScript calls.
+        if s == SessionStatus::Processing {
+            let spinner_visible = check_spinner_cached(pid, file_metadata);
+            if !spinner_visible {
+                debug!("No terminal spinner for pid={}, overriding Processing -> Waiting (permission prompt)", pid);
+                s = SessionStatus::Waiting;
+            }
+        }
+
+        s
     };
 
     debug!(
@@ -641,4 +656,43 @@ pub fn parse_session_file(
         cpu_usage,
         active_subagent_count: 0, // Set by find_session_for_process
     })
+}
+
+/// Check if a terminal spinner is visible for a given PID, using a cache
+/// keyed by the JSONL file's modification time to avoid redundant AppleScript calls.
+fn check_spinner_cached(pid: u32, file_mtime: Option<std::time::SystemTime>) -> bool {
+    let mtime = match file_mtime {
+        Some(t) => t,
+        None => {
+            // Can't determine mtime — fall back to live check
+            return match crate::terminal::read_terminal_content_for_pid(pid) {
+                Some(content) => has_active_spinner(&content),
+                None => true, // Can't read terminal — assume spinner (keep Processing)
+            };
+        }
+    };
+
+    // Check cache
+    {
+        let cache = SPINNER_CACHE.lock().unwrap();
+        if let Some((cached_mtime, cached_result)) = cache.get(&pid) {
+            if *cached_mtime == mtime {
+                return *cached_result;
+            }
+        }
+    }
+
+    // Cache miss or stale — read terminal
+    let result = match crate::terminal::read_terminal_content_for_pid(pid) {
+        Some(content) => has_active_spinner(&content),
+        None => true, // Can't read terminal — assume spinner (keep Processing)
+    };
+
+    // Update cache
+    {
+        let mut cache = SPINNER_CACHE.lock().unwrap();
+        cache.insert(pid, (mtime, result));
+    }
+
+    result
 }

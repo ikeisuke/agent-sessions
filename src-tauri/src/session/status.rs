@@ -108,6 +108,28 @@ pub fn is_local_slash_command(content: &serde_json::Value) -> bool {
     })
 }
 
+/// Check if Claude Code's terminal spinner is visible in the terminal content.
+/// The spinner appears near the bottom during active operations, e.g.:
+///   "✢ Compacting conversation… (8s · ↑ 0 tokens)"
+///   "✳ Levitating… (4m 3s · ↓ 10.6k tokens · thinking)"
+/// Returns true if a spinner is found (Claude is actively working).
+/// Returns false if no spinner (e.g. permission prompt or idle).
+pub fn has_active_spinner(content: &str) -> bool {
+    for line in content.lines().rev().take(10) {
+        let trimmed = line.trim();
+        // Spinner lines start with specific Unicode prefix characters
+        match trimmed.chars().next() {
+            Some('✢' | '✳' | '·' | '⠋' | '⠙' | '⠹' | '⠸' | '⠼' | '⠴' | '⠦' | '⠧' | '⠇' | '⠏') => {}
+            _ => continue,
+        }
+        // Spinner lines contain token counts, e.g. "(4m 3s · ↓ 10.6k tokens)"
+        if trimmed.contains("tokens)") || trimmed.contains("tokens ·") {
+            return true;
+        }
+    }
+    false
+}
+
 /// Returns sort priority for status (lower = higher priority in list)
 /// Active sessions (thinking/processing) appear first, then waiting, then idle
 pub fn status_sort_priority(status: &SessionStatus) -> u8 {

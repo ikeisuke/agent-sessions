@@ -3,6 +3,46 @@ use super::applescript::execute_applescript;
 use super::iterm;
 use super::terminal_app;
 
+/// Read the content of a tmux pane by matching its TTY
+pub fn read_tmux_content_by_tty(tty: &str) -> Option<String> {
+    let output = Command::new("tmux")
+        .args(["list-panes", "-a", "-F", "#{pane_tty} #{pane_id}"])
+        .output()
+        .ok()?;
+
+    if !output.status.success() {
+        return None;
+    }
+
+    let panes = String::from_utf8_lossy(&output.stdout);
+
+    for line in panes.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() >= 2 {
+            let pane_tty = parts[0];
+            let pane_id = parts[1];
+
+            // Exact match: tty is "ttys003", pane_tty is "/dev/ttys003"
+            if pane_tty == tty || pane_tty == format!("/dev/{}", tty) {
+                let capture = Command::new("tmux")
+                    .args(["capture-pane", "-t", pane_id, "-p"])
+                    .output()
+                    .ok()?;
+
+                if capture.status.success() {
+                    let content = String::from_utf8_lossy(&capture.stdout).to_string();
+                    if !content.trim().is_empty() {
+                        return Some(content);
+                    }
+                }
+                return None;
+            }
+        }
+    }
+
+    None
+}
+
 /// Focus a tmux pane by matching its TTY
 /// Returns Ok if the pane was found and focused, Err otherwise
 pub fn focus_tmux_pane_by_tty(tty: &str) -> Result<(), String> {
